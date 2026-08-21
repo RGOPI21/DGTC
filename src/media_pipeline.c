@@ -1,7 +1,4 @@
-#include <stdio.h>
-#include <libavcodec/avcodec.h>
-#include <libavutil/hwcontext.h>
-#include <libavformat/avformat.h>
+#include "media_pipeline.h"
 
 AVBufferRef* init_cuda_hardware_context(void)
 {
@@ -27,9 +24,22 @@ AVBufferRef* init_cuda_hardware_context(void)
     return hw_device_ctx;
 }
 
-AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pFormatContext, AVBufferRef *hw_ctx)
+static enum AVPixelFormat get_cuda_format(AVCodecContext *ctx, const enum AVPixelFormat *pix_fmt)
 {
-   
+    (void)ctx;
+    const enum AVPixelFormat *p;
+
+    for (p = pix_fmt; *p != -1; ++p) {
+        if (*p == AV_PIX_FMT_CUDA) {
+            return *p;
+        }
+    }
+    fprintf(stderr,"Failed to find CUDA pixel format in stream.\n");
+        return AV_PIX_FMT_NONE;
+}
+
+AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pFormatContext, AVBufferRef *hw_ctx)
+{ 
     AVCodecContext *pCodecContext = NULL;
 
     *pFormatContext = avformat_alloc_context();
@@ -92,6 +102,8 @@ AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pForma
         goto cleanup_codec;    
     }
 
+    pCodecContext->get_format = get_cuda_format;
+
     if (avcodec_parameters_to_context(pCodecContext, pCodecParameters) < 0) {
        fprintf(stderr,"Failed to copy codec parameters to context");
        goto cleanup_codec;
@@ -110,31 +122,71 @@ cleanup_codec:
     return NULL;
 }
 
-
-int main(int argc, char *argv[])
+int packets_and_frame_alloc(AVCodecContext *pCodecContext, AVFormatContext *pFormatContext, int video_stream_index)
 {
-    if(argc < 2) {
-        fprintf(stderr,"Usage: %s <input_video_file>\n", argv[0]);
-        return 1;
-    }    
-
-    AVBufferRef *hw_ctx = init_cuda_hardware_context();
-    if (!hw_ctx) {
-        return 1;
+    AVFrame *pFrame = av_frame_alloc();
+    if (!pFrame) {
+        fprintf(stderr,"Failed to allocate memory for AVFrame.\n");
+        return -1;
     }
 
-    AVFormatContext *fmt_ctx = NULL;
-    AVCodecContext *dec_ctx = open_media_stream(argv[1], &fmt_ctx, hw_ctx);
-    if (!dec_ctx) {
-        av_buffer_unref(&hw_ctx);
-        return 1;
+    AVPacket *pPacket = av_packet_alloc();
+    if (!pPacket) {
+        fprintf(stderr,"Failed to allocate memory for AVPacket.\n");
+        return -1;
     }
 
-    printf("Successfully mapped media stream to target decode context!\n");
+    int response = 0;
+    int number_of_packets_to_process = 4;
 
-    avcodec_free_context(&dec_ctx);
-    avformat_close_input(&fmt_ctx);
-    av_buffer_unref(&hw_ctx);
+    while (av_read_frame(pFormatContext, pPacket) >= 0) {
+        if (pPacket->stream_index == video_stream_index) {
+            
+            response = decode_packets(pPacket, pCodecContext, pFrame);
+            av_packet_unref(pPacket);
+            
+            if (response < 0)
+                break;
 
+            if (--number_of_packets_to_process <= 0) break;    
+        } 
+        av_packet_unref(pPacket);
+    }
+        
+        av_packet_free(&pPacket);
+        av_frame_free(&pFrame);
+
+        return response;
+}
+
+int decode_packets(AVPacket *pPacket, AVCodecContext *pCodecContext, AVFrame *pFrame)
+{
+    int response = avcodec_send_packet(pCodecContext, pPacket);
+
+    if (response < 0) {
+        fprintf(stderr,"Error while sending packet to the decoder:%s", av_err2str(response));
+        return response;
+    }
+
+    while (response >= 0) {
+        response = avcodec_receive_frame(pCodecContext, pFrame);
+        if (response == AVERROR(EAGAIN) || response == AVERROR_EOF) {
+            break;
+        } else if (response < 0) {
+            fprintf(stderr,"Error while receiving a frame from the decoder:%s", av_err2str(response));
+            return response;
+        }
+
+        printf("Frame %lld (type=%c,format=%d) | Height:%d | Width:%d",
+               (long long) pCodecContext->frame_num,
+                av_get_picture_type_char(pFrame->pict_type),
+                pFrame->format,
+                pFrame->height,
+                pFrame->width
+              );
+        av_frame_unref(pFrame);
+    }
     return 0;
 }
+
+

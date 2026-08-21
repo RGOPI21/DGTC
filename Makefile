@@ -1,14 +1,14 @@
 #compiler config
 CC = gcc
-CFLAGS = -Wall -Wextra -O2 $(shell pkg-config --cflags libavcodec libavutil libavformat)
+CFLAGS = -Wall -Wextra -O2 -I. $(shell pkg-config --cflags libavcodec libavutil libavformat)
 LIBS = $(shell pkg-config --libs libavcodec libavutil libavformat)
 
 #Target exec
-TARGET = gpu_init
+TARGET = cdn_worker
 
 #Src files
-SRCS = src/01_gpu_init.c
-OBJS = src/01_gpu_init.o
+SRCS = src/main.c src/media_pipeline.c
+OBJS = src/main.o src/media_pipeline.o
 
 all: $(TARGET)
 

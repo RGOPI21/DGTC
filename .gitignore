@@ -1,7 +1,5 @@
-# Ignore massive NVIDIA CUDA installer files
 *.run
 
-# Ignore compiled binary executables you will generate later
 gpu_init
 main
 
