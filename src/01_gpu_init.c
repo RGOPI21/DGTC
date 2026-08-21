@@ -29,21 +29,26 @@ AVBufferRef* init_cuda_hardware_context(void)
 
 AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pFormatContext, AVBufferRef *hw_ctx)
 {
-   *pFormatContext = avformat_alloc_context();
-   if (!(*pFormatContext)) {
+   
+    AVCodecContext *pCodecContext = NULL;
+
+    *pFormatContext = avformat_alloc_context();
+    if (!(*pFormatContext)) {
         fprintf(stderr, "ERROR could not allocate memory for Format context.\n");
         return NULL;
-   }
+    }
 
-   if (avformat_open_input(pFormatContext, filename, NULL, NULL) < 0) {
+    if (avformat_open_input(pFormatContext, filename, NULL, NULL) < 0) {
         fprintf(stderr,"ERROR, unable to open the file.\n");
+        avformat_free_context(*pFormatContext);
+        *pFormatContext = NULL;
         return NULL;
-   }
+    }
 
-   if (avformat_find_stream_info(*pFormatContext, NULL) < 0) {
+    if (avformat_find_stream_info(*pFormatContext, NULL) < 0) {
         fprintf(stderr,"ERROR, unable to get the stream info.\n");
         return NULL;
-   }
+    }
    
     const AVCodec *pCodec = NULL;
     AVCodecParameters *pCodecParameters = NULL;
@@ -72,33 +77,37 @@ AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pForma
 
     if (video_stream_index == -1) {
         fprintf(stderr,"Error, File %s doesn't contain a video stream!", filename);
-        avformat_close_input(pFormatContext);
-        return NULL;
+        goto cleanup_codec;    
     }
 
-    AVCodecContext *pCodecContext = avcodec_alloc_context3(pCodec);
+    pCodecContext = avcodec_alloc_context3(pCodec);
     if (!pCodecContext) {
         fprintf(stderr,"Failed to allocate memory for AVCodecContext");
-        avformat_close_input(pFormatContext);
-        return NULL;
+        goto cleanup_codec;    
     }
 
     pCodecContext->hw_device_ctx = av_buffer_ref(hw_ctx);
     if (!pCodecContext->hw_device_ctx) {
         fprintf(stderr,"Failed to clone hardware context reference.\n");
-        avcodec_free_context(&pCodecContext);
-        avformat_close_input(pFormatContext);
-        return NULL;
+        goto cleanup_codec;    
     }
 
     if (avcodec_parameters_to_context(pCodecContext, pCodecParameters) < 0) {
        fprintf(stderr,"Failed to copy codec parameters to context");
-       avcodec_free_context(&pCodecContext);
-       avformat_close_input(pFormatContext);
-       return NULL;
+       goto cleanup_codec;
+    }
+
+    if (avcodec_open2(pCodecContext, pCodec, NULL) < 0) {
+        fprintf(stderr,"Failed to open codec intialization pipeline.\n");
+        goto cleanup_codec;
     }
 
     return pCodecContext;
+
+cleanup_codec:
+    avcodec_free_context(&pCodecContext);
+    avformat_close_input(pFormatContext);
+    return NULL;
 }
 
 
