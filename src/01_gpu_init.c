@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
+#include <libavformat/avformat.h>
 
 AVBufferRef* init_cuda_hardware_context(void)
 {
@@ -24,4 +25,69 @@ AVBufferRef* init_cuda_hardware_context(void)
     printf("CUDA hardware context intialized successfully.\n");
 
     return hw_device_ctx;
+}
+
+AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pFormatContext)
+{
+   *pFormatContext = avformat_alloc_context();
+   if (!(*pFormatContext)) {
+        fprintf(stderr, "ERROR could not allocate memory for Format context.\n");
+        return NULL;
+   }
+
+   if (avformat_open_input(pFormatContext, filename, NULL, NULL) < 0) {
+        fprintf(stderr,"ERROR, unable to open the file.\n");
+        return NULL;
+   }
+
+   if (avformat_find_stream_info(*pFormatContext, NULL) < 0) {
+        fprintf(stderr,"ERROR, unable to get the stream info.\n");
+        return NULL;
+   }
+   
+    const AVCodec *pCodec = NULL;
+    AVCodecParameters *pCodecParameters = NULL;
+    int video_stream_index = -1;
+
+    for (int i = 0; i < (*pFormatContext)->nb_streams; i++) {
+        
+       AVCodecParameters *pLocalCodecParameters = NULL;
+       pLocalCodecParameters = (*pFormatContext)->streams[i]->codecpar;
+       
+       const AVCodec *pLocalCodec = NULL;
+       pLocalCodec = avcodec_find_decoder(pLocalCodecParameters->codec_id);
+
+       if (pLocalCodec == NULL) {
+            fprintf(stderr,"ERROR unsupported codec.\n");
+       }
+
+       if (pLocalCodecParameters->codec_type == AVMEDIA_TYPE_VIDEO) {
+            if (video_stream_index == -1) {
+                video_stream_index = i;
+                pCodec = pLocalCodec;
+                pCodecParameters = pLocalCodecParameters;
+            }
+       }
+    }
+
+    if (video_stream_index == -1) {
+        fprintf(stderr,"Error, File %s doesn't contain a video stream!", filename);
+        avformat_close_input(pFormatContext);
+    }
+
+    AVCodecContext *pCodecContext = avcodec_alloc_context3(pCodec);
+    if (!pCodecContext) {
+        fprintf(stderr,"Failed to allocate memory for AVCodecContext");
+        avformat_close_input(pFormatContext);
+        return NULL;
+    }
+
+    if (avcodec_parameters_to_context(pCodecContext, pCodecParameters) < 0) {
+       fprintf(stderr,"Failed to copy codec parameters to context");
+       avcodec_free_context(&pCodecContext);
+       avformat_close_input(pFormatContext);
+       return NULL;
+    }
+
+    return pCodecContext;
 }

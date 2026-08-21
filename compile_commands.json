@@ -1,0 +1,7 @@
+[
+    {
+        "directory": "home/gopi/DIY/projects/ffmpeg",
+        "command":  "gcc -I/usr/include/ffmpeg -c src/01_gpu_init.c",
+        "file": "src/01_gpu_init.c"
+    }
+]
