@@ -13,7 +13,7 @@ AVBufferRef* init_cuda_hardware_context(void)
         return NULL;
     }
 
-    static AVBufferRef *hw_device_ctx = NULL;
+    AVBufferRef *hw_device_ctx = NULL;
     int response_status;
 
     response_status = av_hwdevice_ctx_create(&hw_device_ctx, type_name, NULL, NULL, 0);
@@ -27,7 +27,7 @@ AVBufferRef* init_cuda_hardware_context(void)
     return hw_device_ctx;
 }
 
-AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pFormatContext)
+AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pFormatContext, AVBufferRef *hw_ctx)
 {
    *pFormatContext = avformat_alloc_context();
    if (!(*pFormatContext)) {
@@ -73,11 +73,20 @@ AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pForma
     if (video_stream_index == -1) {
         fprintf(stderr,"Error, File %s doesn't contain a video stream!", filename);
         avformat_close_input(pFormatContext);
+        return NULL;
     }
 
     AVCodecContext *pCodecContext = avcodec_alloc_context3(pCodec);
     if (!pCodecContext) {
         fprintf(stderr,"Failed to allocate memory for AVCodecContext");
+        avformat_close_input(pFormatContext);
+        return NULL;
+    }
+
+    pCodecContext->hw_device_ctx = av_buffer_ref(hw_ctx);
+    if (!pCodecContext->hw_device_ctx) {
+        fprintf(stderr,"Failed to clone hardware context reference.\n");
+        avcodec_free_context(&pCodecContext);
         avformat_close_input(pFormatContext);
         return NULL;
     }
@@ -106,7 +115,7 @@ int main(int argc, char *argv[])
     }
 
     AVFormatContext *fmt_ctx = NULL;
-    AVCodecContext *dec_ctx = open_media_stream(argv[1], &fmt_ctx);
+    AVCodecContext *dec_ctx = open_media_stream(argv[1], &fmt_ctx, hw_ctx);
     if (!dec_ctx) {
         av_buffer_unref(&hw_ctx);
         return 1;
