@@ -2,18 +2,9 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
 
-int main(int argc, char *argv[])
+AVBufferRef* init_cuda_hardware_context(void)
 {
-    /* 1) Asking for the CUDA protocol token */
-
-    /* 2) check if the token is valid */
-
-    /* 3) requesting a live hardware session using that token */
-
-    /* 4) check if the live session succeeded */
-
-    /* 5) Cleanup after closing the session */
-
+  
     enum AVHWDeviceType type_name;
     type_name = av_hwdevice_find_type_by_name("cuda");
 
@@ -33,6 +24,5 @@ int main(int argc, char *argv[])
     printf("success.\n");
     av_buffer_unref(&hw_device_ctx);
     return 0;
-
 
 }
