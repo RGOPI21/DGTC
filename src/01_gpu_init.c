@@ -49,7 +49,7 @@ AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pForma
     AVCodecParameters *pCodecParameters = NULL;
     int video_stream_index = -1;
 
-    for (int i = 0; i < (*pFormatContext)->nb_streams; i++) {
+    for (unsigned int i = 0; i < (*pFormatContext)->nb_streams; i++) {
         
        AVCodecParameters *pLocalCodecParameters = NULL;
        pLocalCodecParameters = (*pFormatContext)->streams[i]->codecpar;
@@ -90,4 +90,33 @@ AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pForma
     }
 
     return pCodecContext;
+}
+
+
+int main(int argc, char *argv[])
+{
+    if(argc < 2) {
+        fprintf(stderr,"Usage: %s <input_video_file>\n", argv[0]);
+        return 1;
+    }    
+
+    AVBufferRef *hw_ctx = init_cuda_hardware_context();
+    if (!hw_ctx) {
+        return 1;
+    }
+
+    AVFormatContext *fmt_ctx = NULL;
+    AVCodecContext *dec_ctx = open_media_stream(argv[1], &fmt_ctx);
+    if (!dec_ctx) {
+        av_buffer_unref(&hw_ctx);
+        return 1;
+    }
+
+    printf("Successfully mapped media stream to target decode context!\n");
+
+    avcodec_free_context(&dec_ctx);
+    avformat_close_input(&fmt_ctx);
+    av_buffer_unref(&hw_ctx);
+
+    return 0;
 }

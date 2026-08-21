@@ -1,7 +1,7 @@
 #compiler config
 CC = gcc
-CFLAGS = -Wall -Wextra -O2 $(shell pkg-config --cflags libavcodec libavutil)
-LIBS = $(shell pkg-config --libs libavcodec libavutil)
+CFLAGS = -Wall -Wextra -O2 $(shell pkg-config --cflags libavcodec libavutil libavformat)
+LIBS = $(shell pkg-config --libs libavcodec libavutil libavformat)
 
 #Target exec
 TARGET = gpu_init
