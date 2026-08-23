@@ -1,5 +1,9 @@
 #include "media_pipeline.h"
 
+AVFilterContext *buffersrc_ctx = NULL;
+AVFilterContext *buffersink_ctx = NULL;
+AVFilterGraph *filter_graph = NULL;
+
 AVBufferRef* init_cuda_hardware_context(void)
 {
     enum AVHWDeviceType type_name;
@@ -24,7 +28,7 @@ AVBufferRef* init_cuda_hardware_context(void)
     return hw_device_ctx;
 }
 
-static enum AVPixelFormat get_cuda_format(AVCodecContext *ctx, const enum AVPixelFormat *pix_fmt)
+enum AVPixelFormat get_cuda_format(AVCodecContext *ctx, const enum AVPixelFormat *pix_fmt)
 {
     (void)ctx;
     const enum AVPixelFormat *p;
@@ -176,17 +180,106 @@ int decode_packets(AVPacket *pPacket, AVCodecContext *pCodecContext, AVFrame *pF
             fprintf(stderr,"Error while receiving a frame from the decoder:%s", av_err2str(response));
             return response;
         }
-
-        printf("Frame %lld (type=%c,format=%d) | Height:%d | Width:%d",
-               (long long) pCodecContext->frame_num,
-                av_get_picture_type_char(pFrame->pict_type),
-                pFrame->format,
-                pFrame->height,
-                pFrame->width
-              );
         av_frame_unref(pFrame);
     }
-    return 0;
+return 0;
 }
 
+int init_cuda_filters(AVCodecContext *pCodecContext, const char *filters_descr)
+{
+        char args[512];
+        int ret;
 
+        const AVFilter *buffersrc = avfilter_get_by_name("buffer");
+        const AVFilter *buffersink = avfilter_get_by_name("buffersink");
+
+        AVFilterInOut *outputs = avfilter_inout_alloc();
+        AVFilterInOut *inputs = avfilter_inout_alloc();
+
+        enum AVPixelFormat pix_fmts[] = {AV_PIX_FMT_CUDA, AV_PIX_FMT_NONE};
+        
+        filter_graph = avfilter_graph_alloc();
+
+        if (!filter_graph || !outputs || !inputs) {
+            ret = AVERROR(ENOMEM);
+            goto end;
+        }
+
+        snprintf(args, sizeof(args), 
+                "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d",
+                pCodecContext->width, pCodecContext->height, AV_PIX_FMT_CUDA,
+                pCodecContext->time_base.num, pCodecContext->time_base.den,
+                pCodecContext->sample_aspect_ratio.num, pCodecContext->sample_aspect_ratio.den);
+
+        ret = avfilter_graph_create_filter(&buffersrc_ctx, buffersrc, "in",
+                                           args, NULL, filter_graph);
+
+        if (ret < 0) {
+            av_log(NULL, AV_LOG_ERROR, "Cannot create CUDA buffer source.\n");
+            goto end;
+        }
+
+        ret = avfilter_graph_create_filter(&buffersink_ctx, buffersink, "out", 
+                                           NULL, NULL, filter_graph);
+
+        if (ret < 0) {
+            av_log(NULL, AV_LOG_ERROR, "Cannot create CUDA buffer sink.\n");
+            goto end;
+        }
+
+        ret = av_opt_set_bin(buffersink_ctx, "pix_fmts", (uint8_t *)pix_fmts, sizeof(pix_fmts), AV_OPT_SEARCH_CHILDREN);
+
+         if (ret < 0) {
+            av_log(NULL, AV_LOG_ERROR, "Cannot set output pixel format.\n");
+            goto end;
+        }
+
+         outputs->name       = av_strdup("in");
+         outputs->filter_ctx = buffersrc_ctx;
+         outputs->pad_idx    = 0;
+         outputs->next       = NULL;
+
+         inputs->name        = av_strdup("out");
+         inputs->filter_ctx  = buffersink_ctx;
+         inputs->pad_idx     = 0;
+         inputs->next        = NULL;
+
+         if (!outputs->name || !inputs->name) {
+             ret = AVERROR(ENOMEM);
+             goto end;
+         }
+
+         ret = avfilter_graph_parse_ptr(filter_graph, filters_descr, &inputs, &outputs, NULL);
+         if(ret < 0) goto end;
+         
+        if (pCodecContext->hw_device_ctx) {
+            for (unsigned int i = 0; i < filter_graph->nb_filters; i++) {
+
+                AVBufferRef *gpu_ref = av_buffer_ref(pCodecContext->hw_device_ctx);
+
+                if(!gpu_ref) {
+                    av_log(NULL, AV_LOG_ERROR, "out of memory allocating GPU for filter %s\n",
+                            filter_graph->filters[i]->name);
+                    ret = AVERROR(ENOMEM);
+                    goto end;
+                }
+
+                filter_graph->filters[i]->hw_device_ctx = gpu_ref;
+            }
+        }
+
+        ret = avfilter_graph_config(filter_graph, NULL);
+        if(ret < 0) goto end;
+
+        avfilter_inout_free(&inputs);
+        avfilter_inout_free(&outputs);
+
+end:
+        if (ret < 0 && filter_graph) {
+           avfilter_graph_free(&filter_graph); 
+        }
+        avfilter_inout_free(&inputs);
+        avfilter_inout_free(&outputs);
+
+        return ret;
+}

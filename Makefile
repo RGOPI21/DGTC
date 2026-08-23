@@ -1,10 +1,10 @@
 #compiler config
 CC = gcc
-CFLAGS = -Wall -Wextra -O2 -I. $(shell pkg-config --cflags libavcodec libavutil libavformat)
-LIBS = $(shell pkg-config --libs libavcodec libavutil libavformat)
+CFLAGS = -Wall -Wextra -O2 -I. $(shell pkg-config --cflags libavcodec libavutil libavformat libavfilter)
+LIBS = $(shell pkg-config --libs libavcodec libavutil libavformat libavfilter)
 
 #Target exec
-TARGET = cdn_worker
+TARGET = video_transcoder
 
 #Src files
 SRCS = src/main.c src/media_pipeline.c
