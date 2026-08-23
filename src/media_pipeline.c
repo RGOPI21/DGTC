@@ -168,18 +168,16 @@ int packets_and_frame_alloc(AVCodecContext *pCodecContext, AVFormatContext *pFor
         while (1) {
             int drain_res = avcodec_receive_frame(pCodecContext, pFrame);
 
-            if (drain_res == AVERROR_EOF) {
-                break;
-            } else if (drain_res == AVERROR(EAGAIN)) {
-                break;
-            } else if (drain_res < 0) {
+            if (drain_res == AVERROR_EOF) break;
+            else if (drain_res == AVERROR(EAGAIN)) break;
+            else if (drain_res < 0) {
                 av_log(pCodecContext, AV_LOG_ERROR, "Error draining trailing frame from decoder.\n");
                 break;
             }
 
             int filter_res = process_filter_graph(pFrame, pFilteredFrame);
             if (filter_res < 0) break;
-
+            
             av_frame_unref(pFrame);
         }
     }
