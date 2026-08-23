@@ -1,16 +1,12 @@
 #include "media_pipeline.h"
 
-AVFilterContext *buffersrc_ctx = NULL;
-AVFilterContext *buffersink_ctx = NULL;
-AVFilterGraph *filter_graph = NULL;
-
 AVBufferRef* init_cuda_hardware_context(void)
 {
     enum AVHWDeviceType type_name;
     type_name = av_hwdevice_find_type_by_name("cuda");
 
     if (type_name == AV_HWDEVICE_TYPE_NONE) {
-        fprintf(stderr, "CUDA hardware device type not found.\n");
+        av_log(NULL, AV_LOG_ERROR, "CUDA hardware device type not found.\n");
         return NULL;
     }
 
@@ -19,11 +15,11 @@ AVBufferRef* init_cuda_hardware_context(void)
 
     response_status = av_hwdevice_ctx_create(&hw_device_ctx, type_name, NULL, NULL, 0);
     if (response_status < 0) {
-        fprintf(stderr, "Failed to create specified HW device.\n");
+        av_log(NULL, AV_LOG_ERROR, "Failed to create specified HW device.\n");
         return NULL ;
     }
 
-    printf("CUDA hardware context intialized successfully.\n");
+    av_log(NULL, AV_LOG_INFO, "CUDA hardware context intialized successfully.\n");
 
     return hw_device_ctx;
 }
@@ -38,91 +34,92 @@ enum AVPixelFormat get_cuda_format(AVCodecContext *ctx, const enum AVPixelFormat
             return *p;
         }
     }
-    fprintf(stderr,"Failed to find CUDA pixel format in stream.\n");
+    av_log(ctx, AV_LOG_ERROR, "Failed to find CUDA pixel format in stream.\n");
         return AV_PIX_FMT_NONE;
 }
 
-AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pFormatContext, AVBufferRef *hw_ctx)
+AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pFormatContext, AVBufferRef *hw_ctx, int *video_stream_index)
 { 
     AVCodecContext *pCodecContext = NULL;
 
     *pFormatContext = avformat_alloc_context();
     if (!(*pFormatContext)) {
-        fprintf(stderr, "ERROR could not allocate memory for Format context.\n");
+        av_log(NULL, AV_LOG_ERROR, "ERROR could not allocate memory for Format context.\n");
         return NULL;
     }
 
     if (avformat_open_input(pFormatContext, filename, NULL, NULL) < 0) {
-        fprintf(stderr,"ERROR, unable to open the file.\n");
+        av_log(NULL, AV_LOG_ERROR, "ERROR, unable to open the file.\n");
         avformat_free_context(*pFormatContext);
         *pFormatContext = NULL;
         return NULL;
     }
 
     if (avformat_find_stream_info(*pFormatContext, NULL) < 0) {
-        fprintf(stderr,"ERROR, unable to get the stream info.\n");
-        return NULL;
+        av_log(*pFormatContext, AV_LOG_ERROR, "ERROR, unable to get the stream info.\n");
+        goto cleanup_codec;
     }
    
     const AVCodec *pCodec = NULL;
     AVCodecParameters *pCodecParameters = NULL;
-    int video_stream_index = -1;
+    *video_stream_index = -1;
 
     for (unsigned int i = 0; i < (*pFormatContext)->nb_streams; i++) {
         
-       AVCodecParameters *pLocalCodecParameters = NULL;
-       pLocalCodecParameters = (*pFormatContext)->streams[i]->codecpar;
-       
-       const AVCodec *pLocalCodec = NULL;
-       pLocalCodec = avcodec_find_decoder(pLocalCodecParameters->codec_id);
+        AVCodecParameters *pLocalCodecParameters = (*pFormatContext)->streams[i]->codecpar;
+        const AVCodec *pLocalCodec = avcodec_find_decoder(pLocalCodecParameters->codec_id);
 
-       if (pLocalCodec == NULL) {
-            fprintf(stderr,"ERROR unsupported codec.\n");
-       }
+        if (pLocalCodec == NULL) {
+            av_log(*pFormatContext, AV_LOG_ERROR, "Unsupported codec found on stream %u.\n", i);
+            continue;
+        }
 
-       if (pLocalCodecParameters->codec_type == AVMEDIA_TYPE_VIDEO) {
-            if (video_stream_index == -1) {
-                video_stream_index = i;
+        if (pLocalCodecParameters->codec_type == AVMEDIA_TYPE_VIDEO) {
+            if (*video_stream_index == -1) {
+                *video_stream_index = i;
                 pCodec = pLocalCodec;
                 pCodecParameters = pLocalCodecParameters;
             }
-       }
+        }
     }
 
-    if (video_stream_index == -1) {
-        fprintf(stderr,"Error, File %s doesn't contain a video stream!", filename);
+    if (*video_stream_index == -1) {
+        av_log(*pFormatContext, AV_LOG_ERROR, "Error, File %s doesn't contain a video stream.\n", filename);
         goto cleanup_codec;    
     }
 
     pCodecContext = avcodec_alloc_context3(pCodec);
     if (!pCodecContext) {
-        fprintf(stderr,"Failed to allocate memory for AVCodecContext");
+        av_log(NULL, AV_LOG_ERROR, "Failed to allocate memory for AVCodecContext\n");
         goto cleanup_codec;    
     }
 
     pCodecContext->hw_device_ctx = av_buffer_ref(hw_ctx);
     if (!pCodecContext->hw_device_ctx) {
-        fprintf(stderr,"Failed to clone hardware context reference.\n");
+        av_log(pCodecContext, AV_LOG_ERROR, "Failed to clone hardware context reference.\n");
         goto cleanup_codec;    
     }
 
     pCodecContext->get_format = get_cuda_format;
 
     if (avcodec_parameters_to_context(pCodecContext, pCodecParameters) < 0) {
-       fprintf(stderr,"Failed to copy codec parameters to context");
+       av_log(pCodecContext, AV_LOG_ERROR, "Failed to copy codec parameters to context.\n");
        goto cleanup_codec;
     }
 
     if (avcodec_open2(pCodecContext, pCodec, NULL) < 0) {
-        fprintf(stderr,"Failed to open codec intialization pipeline.\n");
+        av_log(pCodecContext, AV_LOG_ERROR, "Failed to open codec intialization pipeline.\n");
         goto cleanup_codec;
     }
 
     return pCodecContext;
 
 cleanup_codec:
-    avcodec_free_context(&pCodecContext);
+    if (pCodecContext) {
+        avcodec_free_context(&pCodecContext);
+    }
     avformat_close_input(pFormatContext);
+    *video_stream_index = -1;
     return NULL;
 }
 
@@ -130,45 +127,91 @@ int packets_and_frame_alloc(AVCodecContext *pCodecContext, AVFormatContext *pFor
 {
     AVFrame *pFrame = av_frame_alloc();
     if (!pFrame) {
-        fprintf(stderr,"Failed to allocate memory for AVFrame.\n");
-        return -1;
+        av_log(pCodecContext, AV_LOG_ERROR,"Failed to allocate memory for raw AVFrame.\n");
+        return AVERROR(ENOMEM);
+        
+    }
+
+    AVFrame *pFilteredFrame = av_frame_alloc();
+    if (!pFilteredFrame) {
+        av_log(pCodecContext, AV_LOG_ERROR, "Failed to allocate memory for pFilteredFrame.\n");
+        av_frame_free(&pFrame);
+        return AVERROR(ENOMEM);
     }
 
     AVPacket *pPacket = av_packet_alloc();
     if (!pPacket) {
-        fprintf(stderr,"Failed to allocate memory for AVPacket.\n");
-        return -1;
+        av_log(pCodecContext, AV_LOG_ERROR, "Failed to allocate memory for AVPacket.\n");
+        av_frame_free(&pFilteredFrame);
+        av_frame_free(&pFrame);
+        return AVERROR(ENOMEM);
     }
 
     int response = 0;
-    int number_of_packets_to_process = 4;
 
     while (av_read_frame(pFormatContext, pPacket) >= 0) {
-        if (pPacket->stream_index == video_stream_index) {
-            
-            response = decode_packets(pPacket, pCodecContext, pFrame);
+        if (pPacket->stream_index == video_stream_index) { 
+            response = decode_packets(pPacket, pCodecContext, pFrame, pFilteredFrame);
             av_packet_unref(pPacket);
             
-            if (response < 0)
+            if (response < 0){
+                av_log(NULL, AV_LOG_ERROR, "Halts processing pipeline due to decoding error.\n");
                 break;
-
-            if (--number_of_packets_to_process <= 0) break;    
-        } 
-        av_packet_unref(pPacket);
+            }   
+        } else { 
+            av_packet_unref(pPacket);
+        }
     }
-        
-        av_packet_free(&pPacket);
-        av_frame_free(&pFrame);
 
-        return response;
+    int flush_desc = avcodec_send_packet(pCodecContext, NULL);
+    if (flush_desc >= 0) {
+        while (1) {
+            int drain_res = avcodec_receive_frame(pCodecContext, pFrame);
+
+            if (drain_res == AVERROR_EOF) {
+                break;
+            } else if (drain_res == AVERROR(EAGAIN)) {
+                break;
+            } else if (drain_res < 0) {
+                av_log(pCodecContext, AV_LOG_ERROR, "Error draining trailing frame from decoder.\n");
+                break;
+            }
+
+            int filter_res = process_filter_graph(pFrame, pFilteredFrame);
+            if (filter_res < 0) break;
+
+            av_frame_unref(pFrame);
+        }
+    }
+
+    int flush_filter = av_buffersrc_add_frame_flags(buffersrc_ctx, NULL, 0);
+    if (flush_filter >= 0) {
+        while (1) {
+            int sink_res = av_buffersink_get_frame(buffersink_ctx, pFilteredFrame);
+
+            if (sink_res == AVERROR_EOF) break;
+            else if (sink_res == AVERROR(EAGAIN)) break;
+            else if (sink_res < 0) {
+                av_log(NULL, AV_LOG_ERROR, "Error draining final frame out of filterGraph sink.\n");
+                break;
+            }
+            av_frame_unref(pFilteredFrame);
+        }
+    }
+    
+    av_packet_free(&pPacket);
+    av_frame_free(&pFrame);
+    av_frame_free(&pFilteredFrame);
+
+    return response;
 }
 
-int decode_packets(AVPacket *pPacket, AVCodecContext *pCodecContext, AVFrame *pFrame)
+int decode_packets(AVPacket *pPacket, AVCodecContext *pCodecContext, AVFrame *pFrame, AVFrame *pFilteredFrame)
 {
     int response = avcodec_send_packet(pCodecContext, pPacket);
 
     if (response < 0) {
-        fprintf(stderr,"Error while sending packet to the decoder:%s", av_err2str(response));
+        av_log(pCodecContext, AV_LOG_ERROR, "Error while sending packet to the decoder:%s\n", av_err2str(response));
         return response;
     }
 
@@ -177,8 +220,13 @@ int decode_packets(AVPacket *pPacket, AVCodecContext *pCodecContext, AVFrame *pF
         if (response == AVERROR(EAGAIN) || response == AVERROR_EOF) {
             break;
         } else if (response < 0) {
-            fprintf(stderr,"Error while receiving a frame from the decoder:%s", av_err2str(response));
+            av_log(pCodecContext,AV_LOG_ERROR,"Error while receiving a frame from the decoder:%s\n", av_err2str(response));
             return response;
+        }
+        int filter_ret = process_filter_graph(pFrame, pFilteredFrame);
+        if (filter_ret < 0) {
+            av_log(NULL, AV_LOG_ERROR, "Filter Graph processing failed: %s\n", av_err2str(filter_ret));
+            return filter_ret;
         }
         av_frame_unref(pFrame);
     }
@@ -282,4 +330,24 @@ end:
         avfilter_inout_free(&outputs);
 
         return ret;
+}
+
+int process_filter_graph (AVFrame *pFrame, AVFrame *pFilteredFrame)
+{
+    int ret = av_buffersrc_add_frame_flags(buffersrc_ctx, pFrame, AV_BUFFERSRC_FLAG_KEEP_REF);
+    if (ret < 0) {
+        av_log(NULL, AV_LOG_ERROR, "Error feeding frame to CUDA filter graph.\n");
+    }
+
+    while (1) {
+        ret = av_buffersink_get_frame(buffersink_ctx, pFilteredFrame);
+
+        if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
+            break;
+        } else if (ret < 0) {
+            return ret;
+        }
+        av_frame_unref(pFilteredFrame);
+    }
+    return 0;
 }
