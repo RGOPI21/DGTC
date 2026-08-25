@@ -1,7 +1,7 @@
 #include "hw_encoder.h"
 
 AVCodecContext* init_hw_encoder(const char *codec_name, AVBufferRef *hw_device_ctx,
-                                int width, int height, int64_t bitrate)
+                                int width, int height, int64_t bitrate, AVFilterContext *sink_ctx)
 {
     int ret;
 
@@ -26,13 +26,21 @@ AVCodecContext* init_hw_encoder(const char *codec_name, AVBufferRef *hw_device_c
 
     enc_ctx->pix_fmt = AV_PIX_FMT_CUDA;
 
-    if (hw_device_ctx) {
-        enc_ctx->hw_device_ctx = av_buffer_ref(hw_device_ctx);
-        if (!enc_ctx->hw_device_ctx) {
-            av_log(NULL, AV_LOG_ERROR, "Failed to clone hardware context for encoder.\n");
-            avcodec_free_context(&enc_ctx);
-            return NULL;
+   if (sink_ctx) {
+        AVBufferRef *sink_frames_ctx = av_buffersink_get_hw_frames_ctx(sink_ctx);
+        if (sink_frames_ctx) {
+            enc_ctx->hw_frames_ctx = av_buffer_ref(sink_frames_ctx);
         }
+   } 
+
+    if (!enc_ctx->hw_frames_ctx && hw_device_ctx) {
+        enc_ctx->hw_device_ctx = av_buffer_ref(hw_device_ctx);
+    }
+    
+    if (!enc_ctx->hw_frames_ctx && !enc_ctx->hw_device_ctx) {
+        av_log(NULL, AV_LOG_ERROR, "Failed to configure hardware backing pool for encoder.\n");
+        avcodec_free_context(&enc_ctx);
+        return NULL;
     }
 
     ret = avcodec_open2(enc_ctx, encoder, NULL);

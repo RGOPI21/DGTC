@@ -1,4 +1,5 @@
 #include "media_pipeline.h"
+#include "output_muxer.h"
 
 AVBufferRef* init_cuda_hardware_context(void)
 {
@@ -67,7 +68,15 @@ AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pForma
     for (unsigned int i = 0; i < (*pFormatContext)->nb_streams; i++) {
         
         AVCodecParameters *pLocalCodecParameters = (*pFormatContext)->streams[i]->codecpar;
-        const AVCodec *pLocalCodec = avcodec_find_decoder(pLocalCodecParameters->codec_id);
+        const AVCodec *pLocalCodec = NULL;
+        
+        if (pLocalCodecParameters->codec_type == AVMEDIA_TYPE_VIDEO && pLocalCodecParameters->codec_id == AV_CODEC_ID_H264) {
+            pLocalCodec = avcodec_find_decoder_by_name("h264_cuvid");
+        }
+                
+        if (!pLocalCodec) {
+            pLocalCodec = avcodec_find_decoder(pLocalCodecParameters->codec_id);
+        }
 
         if (pLocalCodec == NULL) {
             av_log(*pFormatContext, AV_LOG_ERROR, "Unsupported codec found on stream %u.\n", i);
@@ -253,10 +262,22 @@ int init_cuda_filters(AVCodecContext *pCodecContext, const char *filters_descr)
             goto end;
         }
 
+        AVRational time_base = pCodecContext->time_base;
+
+        if (time_base.num == 0 || time_base.den == 0) {
+            if (pCodecContext->framerate.num > 0) {
+                time_base.num = pCodecContext->framerate.den;
+                time_base.den = pCodecContext->framerate.num;
+            } else {
+                time_base.num = 1;
+                time_base.den = 30;
+            }
+        }
+
         snprintf(args, sizeof(args), 
                 "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d",
-                pCodecContext->width, pCodecContext->height, AV_PIX_FMT_CUDA,
-                pCodecContext->time_base.num, pCodecContext->time_base.den,
+                pCodecContext->width, pCodecContext->height, AV_PIX_FMT_NV12,
+                time_base.num, time_base.den,
                 pCodecContext->sample_aspect_ratio.num, pCodecContext->sample_aspect_ratio.den);
 
         ret = avfilter_graph_create_filter(&buffersrc_ctx, buffersrc, "in",
@@ -267,21 +288,25 @@ int init_cuda_filters(AVCodecContext *pCodecContext, const char *filters_descr)
             goto end;
         }
 
+        if (pCodecContext->hw_device_ctx) {
+            buffersrc_ctx->hw_device_ctx = av_buffer_ref(pCodecContext->hw_device_ctx);
+            if (!buffersrc_ctx->hw_device_ctx) {
+                ret = AVERROR(ENOMEM);
+                goto end;
+            }
+        } else {
+            av_log(NULL, AV_LOG_ERROR, "The pipeline is missing a valid hw_device_ctx configuration.\n");
+            ret = AVERROR(EINVAL);
+            goto end;
+        }
+            
         const char *sink_names[3] = {"out_1080", "out_720", "out_480"};
         
         for (int i = 0; i < 3; i++) {
             ret = avfilter_graph_create_filter(&global_sinks[i], buffersink, sink_names[i], 
                                            NULL, NULL, filter_graph);
-
             if (ret < 0) {
                 av_log(NULL, AV_LOG_ERROR, "Cannot create CUDA buffer sink for %s.\n", sink_names[i]);
-                goto end;
-            }
-
-            ret = av_opt_set_bin(global_sinks[i], "pix_fmts", (uint8_t *)pix_fmts, sizeof(pix_fmts), AV_OPT_SEARCH_CHILDREN);
-
-            if (ret < 0) {
-                av_log(NULL, AV_LOG_ERROR, "Cannot set output pixel format for %s.\n", sink_names[i]);
                 goto end;
             }
         }
@@ -398,6 +423,7 @@ int process_filter_graph (AVFrame *pFrame)
                     av_log(NULL, AV_LOG_ERROR, "Error during hardware coding extraction.\n");
                     goto error_cleanup;
                 }
+                write_encoded_packet(i, encoder_packet, global_encoders[i]->time_base);
                 av_packet_unref(encoder_packet);
             }
 

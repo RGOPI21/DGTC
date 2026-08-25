@@ -6,9 +6,10 @@
 #include <libavutil/hwcontext.h>
 #include <libavutil/log.h>
 #include <libavutil/buffer.h>
+#include <libavfilter/buffersink.h>
 
 AVCodecContext* init_hw_encoder(const char *codec_name, AVBufferRef *hw_device_ctx,
-                                int width, int height, int64_t bitrate);
+                                int width, int height, int64_t bitrate, AVFilterContext *sink_ctx);
 
 
 #endif

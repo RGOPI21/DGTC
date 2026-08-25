@@ -7,8 +7,8 @@ LIBS = $(shell pkg-config --libs libavcodec libavutil libavformat libavfilter)
 TARGET = video_transcoder
 
 #Src files
-SRCS = src/main.c src/media_pipeline.c src/hw_encoder.c
-OBJS = src/main.o src/media_pipeline.o src/hw_encoder.o
+SRCS = src/main.c src/media_pipeline.c src/hw_encoder.c src/output_muxer.c
+OBJS = src/main.o src/media_pipeline.o src/hw_encoder.o	src/output_muxer.o
 
 all: $(TARGET)
 
