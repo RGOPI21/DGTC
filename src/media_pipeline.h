@@ -19,6 +19,7 @@ extern AVFilterContext *buffersrc_ctx;
 extern AVFilterGraph *filter_graph;
 
 extern AVFilterContext *global_sinks[3];
+extern AVCodecContext *global_encoders[3];
 
 AVBufferRef* init_cuda_hardware_context(void);
 

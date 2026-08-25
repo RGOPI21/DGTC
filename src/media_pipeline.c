@@ -366,7 +366,10 @@ int process_filter_graph (AVFrame *pFrame)
     }
 
     AVFrame *allocated_frame = av_frame_alloc();
-    if (!allocated_frame) {
+    AVPacket *encoder_packet = av_packet_alloc();
+    if (!allocated_frame || !encoder_packet) {
+        av_frame_free(&allocated_frame);
+        av_packet_free(&encoder_packet);
         return AVERROR(ENOMEM);
     }
 
@@ -378,12 +381,35 @@ int process_filter_graph (AVFrame *pFrame)
             if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
                 break;
             } else if (ret < 0) {
-                av_frame_free(&allocated_frame);
-                return ret;
+                goto error_cleanup;                  
             }
+            
+            int enc_ret = avcodec_send_frame(global_encoders[i], allocated_frame);
+            if (enc_ret < 0) {
+                av_log(NULL, AV_LOG_ERROR, "Failed to send frame to encoder at index %d\n", i);
+                goto error_cleanup;
+            }
+
+            while (1) {
+                enc_ret = avcodec_receive_packet(global_encoders[i], encoder_packet);
+                if (enc_ret == AVERROR(EAGAIN) || enc_ret == AVERROR_EOF) {
+                    break;
+                } else if (enc_ret < 0) {
+                    av_log(NULL, AV_LOG_ERROR, "Error during hardware coding extraction.\n");
+                    goto error_cleanup;
+                }
+                av_packet_unref(encoder_packet);
+            }
+
             av_frame_unref(allocated_frame);
         }
     }
     av_frame_free(&allocated_frame);
+    av_packet_free(&encoder_packet);
     return 0;
+
+error_cleanup:
+    av_frame_free(&allocated_frame);
+    av_packet_free(&encoder_packet);
+    return ret;
 }
