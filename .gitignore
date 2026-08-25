@@ -3,3 +3,9 @@
 gpu_init
 main
 
+*.o
+
+video_transcoder
+
+compile_commands.json
+compile_flags.txt
