@@ -1,4 +1,0 @@
--Isrc
--I/usr/include/ffmpeg
--I.
-
