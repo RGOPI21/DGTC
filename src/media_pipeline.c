@@ -151,7 +151,7 @@ int packets_and_frame_alloc(AVCodecContext *pCodecContext, AVFormatContext *pFor
 
     while (av_read_frame(pFormatContext, pPacket) >= 0) {
         if (pPacket->stream_index == video_stream_index) { 
-            response = decode_packets(pPacket, pCodecContext, pFrame, pFilteredFrame);
+            response = decode_packets(pPacket, pCodecContext, pFrame);
             av_packet_unref(pPacket);
             
             if (response < 0){
@@ -175,7 +175,7 @@ int packets_and_frame_alloc(AVCodecContext *pCodecContext, AVFormatContext *pFor
                 break;
             }
 
-            int filter_res = process_filter_graph(pFrame, pFilteredFrame);
+            int filter_res = process_filter_graph(pFrame);
             if (filter_res < 0) break;
             
             av_frame_unref(pFrame);
@@ -184,16 +184,16 @@ int packets_and_frame_alloc(AVCodecContext *pCodecContext, AVFormatContext *pFor
 
     int flush_filter = av_buffersrc_add_frame_flags(buffersrc_ctx, NULL, 0);
     if (flush_filter >= 0) {
-        while (1) {
-            int sink_res = av_buffersink_get_frame(buffersink_ctx, pFilteredFrame);
-
-            if (sink_res == AVERROR_EOF) break;
-            else if (sink_res == AVERROR(EAGAIN)) break;
-            else if (sink_res < 0) {
-                av_log(NULL, AV_LOG_ERROR, "Error draining final frame out of filterGraph sink.\n");
-                break;
+        for(int i = 0; i < 3; i++) {
+            while (1) {
+                int sink_res = av_buffersink_get_frame(global_sinks[i], pFrame);
+                if (sink_res == AVERROR(EAGAIN) || sink_res == AVERROR_EOF) break;
+                else if (sink_res < 0) {
+                    av_log(NULL, AV_LOG_ERROR, "Error draining trailing filter frames.\n");
+                    break;
+                }
+                av_frame_unref(pFrame);
             }
-            av_frame_unref(pFilteredFrame);
         }
     }
     
@@ -204,7 +204,7 @@ int packets_and_frame_alloc(AVCodecContext *pCodecContext, AVFormatContext *pFor
     return response;
 }
 
-int decode_packets(AVPacket *pPacket, AVCodecContext *pCodecContext, AVFrame *pFrame, AVFrame *pFilteredFrame)
+int decode_packets(AVPacket *pPacket, AVCodecContext *pCodecContext, AVFrame *pFrame)
 {
     int response = avcodec_send_packet(pCodecContext, pPacket);
 
@@ -221,7 +221,7 @@ int decode_packets(AVPacket *pPacket, AVCodecContext *pCodecContext, AVFrame *pF
             av_log(pCodecContext,AV_LOG_ERROR,"Error while receiving a frame from the decoder:%s\n", av_err2str(response));
             return response;
         }
-        int filter_ret = process_filter_graph(pFrame, pFilteredFrame);
+        int filter_ret = process_filter_graph(pFrame);
         if (filter_ret < 0) {
             av_log(NULL, AV_LOG_ERROR, "Filter Graph processing failed: %s\n", av_err2str(filter_ret));
             return filter_ret;
@@ -240,13 +240,15 @@ int init_cuda_filters(AVCodecContext *pCodecContext, const char *filters_descr)
         const AVFilter *buffersink = avfilter_get_by_name("buffersink");
 
         AVFilterInOut *outputs = avfilter_inout_alloc();
-        AVFilterInOut *inputs = avfilter_inout_alloc();
+        
+        AVFilterInOut *inputs_head = NULL;
+        AVFilterInOut *inputs_curr = NULL;
 
         enum AVPixelFormat pix_fmts[] = {AV_PIX_FMT_CUDA, AV_PIX_FMT_NONE};
         
         filter_graph = avfilter_graph_alloc();
 
-        if (!filter_graph || !outputs || !inputs) {
+        if (!filter_graph || !outputs) {
             ret = AVERROR(ENOMEM);
             goto end;
         }
@@ -265,42 +267,66 @@ int init_cuda_filters(AVCodecContext *pCodecContext, const char *filters_descr)
             goto end;
         }
 
-        ret = avfilter_graph_create_filter(&buffersink_ctx, buffersink, "out", 
+        const char *sink_names[3] = {"out_1080", "out_720", "out_480"};
+        
+        for (int i = 0; i < 3; i++) {
+            ret = avfilter_graph_create_filter(&global_sinks[i], buffersink, sink_names[i], 
                                            NULL, NULL, filter_graph);
 
-        if (ret < 0) {
-            av_log(NULL, AV_LOG_ERROR, "Cannot create CUDA buffer sink.\n");
+            if (ret < 0) {
+                av_log(NULL, AV_LOG_ERROR, "Cannot create CUDA buffer sink for %s.\n", sink_names[i]);
+                goto end;
+            }
+
+            ret = av_opt_set_bin(global_sinks[i], "pix_fmts", (uint8_t *)pix_fmts, sizeof(pix_fmts), AV_OPT_SEARCH_CHILDREN);
+
+            if (ret < 0) {
+                av_log(NULL, AV_LOG_ERROR, "Cannot set output pixel format for %s.\n", sink_names[i]);
+                goto end;
+            }
+        }
+
+        outputs->name       = av_strdup("in");
+        outputs->filter_ctx = buffersrc_ctx;
+        outputs->pad_idx    = 0;
+        outputs->next       = NULL;
+         
+        if (!outputs->name) {
+            ret = AVERROR(ENOMEM);
             goto end;
         }
 
-        ret = av_opt_set_bin(buffersink_ctx, "pix_fmts", (uint8_t *)pix_fmts, sizeof(pix_fmts), AV_OPT_SEARCH_CHILDREN);
+        for (int i = 0; i < 3; i++) {
+            AVFilterInOut *next_input = avfilter_inout_alloc();
+            if (!next_input) {
+                ret = AVERROR(ENOMEM);
+                goto end;
+            }
 
-         if (ret < 0) {
-            av_log(NULL, AV_LOG_ERROR, "Cannot set output pixel format.\n");
-            goto end;
+            next_input->name        = av_strdup(sink_names[i]);
+            next_input->filter_ctx  = global_sinks[i];
+            next_input->pad_idx     = 0;
+            next_input->next        = NULL;
+
+            if (!next_input->name) {
+                avfilter_inout_free(&next_input);
+                ret = AVERROR(ENOMEM);
+                goto end;
+            }
+            
+            if (!inputs_head) {
+                inputs_head = next_input;
+            } else {
+                inputs_curr->next = next_input;
+            }
+            inputs_curr = next_input;
         }
 
-         outputs->name       = av_strdup("in");
-         outputs->filter_ctx = buffersrc_ctx;
-         outputs->pad_idx    = 0;
-         outputs->next       = NULL;
-
-         inputs->name        = av_strdup("out");
-         inputs->filter_ctx  = buffersink_ctx;
-         inputs->pad_idx     = 0;
-         inputs->next        = NULL;
-
-         if (!outputs->name || !inputs->name) {
-             ret = AVERROR(ENOMEM);
-             goto end;
-         }
-
-         ret = avfilter_graph_parse_ptr(filter_graph, filters_descr, &inputs, &outputs, NULL);
-         if(ret < 0) goto end;
+        ret = avfilter_graph_parse_ptr(filter_graph, filters_descr, &inputs_head, &outputs, NULL);
+        if(ret < 0) goto end;
          
         if (pCodecContext->hw_device_ctx) {
             for (unsigned int i = 0; i < filter_graph->nb_filters; i++) {
-
                 AVBufferRef *gpu_ref = av_buffer_ref(pCodecContext->hw_device_ctx);
 
                 if(!gpu_ref) {
@@ -309,7 +335,6 @@ int init_cuda_filters(AVCodecContext *pCodecContext, const char *filters_descr)
                     ret = AVERROR(ENOMEM);
                     goto end;
                 }
-
                 filter_graph->filters[i]->hw_device_ctx = gpu_ref;
             }
         }
@@ -317,35 +342,48 @@ int init_cuda_filters(AVCodecContext *pCodecContext, const char *filters_descr)
         ret = avfilter_graph_config(filter_graph, NULL);
         if(ret < 0) goto end;
 
-        avfilter_inout_free(&inputs);
-        avfilter_inout_free(&outputs);
-
 end:
+        if (inputs_head) {
+            avfilter_inout_free(&inputs_head);
+        }
+        if (outputs) {
+            avfilter_inout_free(&outputs);
+        }
         if (ret < 0 && filter_graph) {
            avfilter_graph_free(&filter_graph); 
         }
-        avfilter_inout_free(&inputs);
-        avfilter_inout_free(&outputs);
 
         return ret;
 }
 
-int process_filter_graph (AVFrame *pFrame, AVFrame *pFilteredFrame)
+int process_filter_graph (AVFrame *pFrame)
 {
+
     int ret = av_buffersrc_add_frame_flags(buffersrc_ctx, pFrame, AV_BUFFERSRC_FLAG_KEEP_REF);
     if (ret < 0) {
         av_log(NULL, AV_LOG_ERROR, "Error feeding frame to CUDA filter graph.\n");
+        return ret;
     }
 
-    while (1) {
-        ret = av_buffersink_get_frame(buffersink_ctx, pFilteredFrame);
+    AVFrame *allocated_frame = av_frame_alloc();
+    if (!allocated_frame) {
+        return AVERROR(ENOMEM);
+    }
 
-        if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
-            break;
-        } else if (ret < 0) {
-            return ret;
+    for (int i = 0; i < 3; i++) {
+
+        while (1) {
+            ret = av_buffersink_get_frame(global_sinks[i], allocated_frame);
+
+            if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
+                break;
+            } else if (ret < 0) {
+                av_frame_free(&allocated_frame);
+                return ret;
+            }
+            av_frame_unref(allocated_frame);
         }
-        av_frame_unref(pFilteredFrame);
     }
+    av_frame_free(&allocated_frame);
     return 0;
 }

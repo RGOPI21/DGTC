@@ -1,0 +1,46 @@
+#include "hw_encoder.h"
+
+AVCodecContext* init_hw_encoder(const char *codec_name, AVBufferRef *hw_device_ctx,
+                                int width, int height, int64_t bitrate)
+{
+    int ret;
+
+    const AVCodec* encoder = avcodec_find_encoder_by_name(codec_name);
+    if (!encoder) {
+        av_log(NULL, AV_LOG_ERROR, " Target hardware encoder '%s' is not found.\n", codec_name);
+        return NULL;
+    }
+
+    AVCodecContext *enc_ctx = avcodec_alloc_context3(encoder);
+    if (!enc_ctx) {
+        av_log(NULL, AV_LOG_ERROR, "Failed to allocate memory for encoder context.\n");
+        return NULL;
+    }
+
+    enc_ctx->width = width;
+    enc_ctx->height = height;
+    enc_ctx->bit_rate = bitrate;
+
+    enc_ctx->time_base = (AVRational){1, 25};
+    enc_ctx->framerate = (AVRational){25, 1};
+
+    enc_ctx->pix_fmt = AV_PIX_FMT_CUDA;
+
+    if (hw_device_ctx) {
+        enc_ctx->hw_device_ctx = av_buffer_ref(hw_device_ctx);
+        if (!enc_ctx->hw_device_ctx) {
+            av_log(NULL, AV_LOG_ERROR, "Failed to clone hardware context for encoder.\n");
+            avcodec_free_context(&enc_ctx);
+            return NULL;
+        }
+    }
+
+    ret = avcodec_open2(enc_ctx, encoder, NULL);
+    if (ret < 0) {
+        av_log(NULL, AV_LOG_ERROR, "Unable to open hardware encoder initialization lane.\n");
+        avcodec_free_context(&enc_ctx);
+        return NULL;
+    }
+
+    return enc_ctx;
+}

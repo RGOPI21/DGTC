@@ -16,8 +16,9 @@
 
 
 extern AVFilterContext *buffersrc_ctx;
-extern AVFilterContext *buffersink_ctx;
 extern AVFilterGraph *filter_graph;
+
+extern AVFilterContext *global_sinks[3];
 
 AVBufferRef* init_cuda_hardware_context(void);
 
@@ -27,10 +28,10 @@ AVCodecContext* open_media_stream(const char *filename, AVFormatContext **pForma
 
 int packets_and_frame_alloc(AVCodecContext *pCodecContext, AVFormatContext *pFormatContext, int video_stream_index);
 
-int decode_packets(AVPacket *pPacket, AVCodecContext *pCodecContext, AVFrame *pFrame, AVFrame *pFilteredFrame);
+int decode_packets(AVPacket *pPacket, AVCodecContext *pCodecContext, AVFrame *pFrame);
 
 int init_cuda_filters(AVCodecContext *pCodecContext, const char *filters_descr);
 
-int process_filter_graph (AVFrame *pFrame, AVFrame *pFilteredFrame);
+int process_filter_graph (AVFrame *pFrame);
 
 #endif
