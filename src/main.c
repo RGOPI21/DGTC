@@ -4,8 +4,9 @@
 
 AVFilterContext *buffersrc_ctx  = NULL;
 AVFilterContext *buffersink_ctx = NULL;
-AVFilterContext *global_sinks[3] = {NULL, NULL, NULL};
-AVCodecContext *global_encoders[3] = {NULL, NULL, NULL};
+AVFilterContext *global_sinks[OUTPUT_COUNT] = {NULL, NULL, NULL};
+AVCodecContext *global_encoders[OUTPUT_COUNT] = {NULL, NULL, NULL};
+
 AVFilterGraph   *filter_graph   = NULL;
 
 int main(int argc, char *argv[])
@@ -34,12 +35,12 @@ int main(int argc, char *argv[])
 
     av_log(dec_ctx, AV_LOG_INFO, "Mapped media stream to target decode context (Stream Index: %d).\n", video_stream_index);
 
-    const char *parallel_filter_descr = "hwupload_cuda,split=3[v1][v2][v3]; "
-                                    "[v1]scale_cuda=w=1920:h=1080,format=cuda[out_1080]; "
-                                    "[v2]scale_cuda=w=1280:h=720,format=cuda[out_720]; "
-                                    "[v3]scale_cuda=w=854:h=480,format=cuda[out_480]";  
+    const char *multi_resolution_filter_descr = "split=3[v1][v2][v3]; "
+                                                "[v1]scale_cuda=w=1920:h=1080,format=cuda[out_1080]; "
+                                                "[v2]scale_cuda=w=1280:h=720,format=cuda[out_720]; "
+                                                 "[v3]scale_cuda=w=854:h=480,format=cuda[out_480]";  
     
-    int filter_init_ret = init_cuda_filters(dec_ctx, parallel_filter_descr);
+    int filter_init_ret = init_cuda_filters(dec_ctx, multi_resolution_filter_descr) ;
     if (filter_init_ret < 0) {
         av_log(NULL, AV_LOG_FATAL, "Fatal: Failed to intialize parallel CUDA filterGraph configurations.\n");
         avcodec_free_context(&dec_ctx);
@@ -48,17 +49,20 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    int target_widths[3] = {1920, 1280, 854};
-    int target_heights[3] = {1080, 720, 480};
-    int64_t target_bitrates[3] = {5000000, 2500000, 1000000};
+    OutputProfile output_profiles[3] = {
+        {1920, 1080, 5000000},
+        {1280, 720,  2500000},
+        {854,  480,  1000000}
+    };
+    
 
     av_log(NULL, AV_LOG_INFO, "Initializing parallel CUDA hardware encoders..\n");
 
     for (int i = 0; i < 3; i++) {
         global_encoders[i] = init_hw_encoder("h264_nvenc", hw_ctx,
-                                             target_widths[i],
-                                             target_heights[i],
-                                             target_bitrates[i],
+                                             output_profiles[i].width,
+                                             output_profiles[i].height,
+                                             output_profiles[i].bitrate,
                                              global_sinks[i]);
         if (!global_encoders[i]) {
             av_log(NULL, AV_LOG_FATAL, "Fatal: Failed to initialize hardware encoder at index %d\n", i);
@@ -67,8 +71,8 @@ int main(int argc, char *argv[])
             av_buffer_unref(&hw_ctx);
             return 1;
         }
-
-        if (global_sinks[i]) {
+    }
+        /*if (global_sinks[i]) {
             AVBufferRef *sink_frames_ctx = av_buffersink_get_hw_frames_ctx(global_sinks[i]);
             if (sink_frames_ctx) {
                 if (global_encoders[i]->hw_frames_ctx) {
@@ -76,8 +80,8 @@ int main(int argc, char *argv[])
                 }
                 global_encoders[i]->hw_frames_ctx = av_buffer_ref(sink_frames_ctx);
             }
-        }
-    }
+        }*/
+    
 
     av_log(NULL, AV_LOG_INFO, "Parallel hardware encoders have been setup.\n");
 
@@ -110,7 +114,7 @@ int main(int argc, char *argv[])
         }
     }
 
-    if (!filter_graph) {
+    if (filter_graph) {
        avfilter_graph_free(&filter_graph); 
     }
     avcodec_free_context(&dec_ctx);

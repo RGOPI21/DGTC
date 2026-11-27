@@ -2,6 +2,47 @@
 
 HlsMuxerContext global_muxers[3] = { {NULL, NULL}, {NULL, NULL}, {NULL,NULL} }; 
 
+int generate_master_manifest(const char *base_directory, const HlsMuxerContext *ctx_array, const int64_t *bitrates, const char **stream_names)
+{
+    
+    char master_path[1024];
+    snprintf(master_path, sizeof(master_path), "%s/master.m3u8", base_directory);
+    
+    FILE *file_handle = fopen(master_path, "w");
+    if (!file_handle) {
+        av_log(NULL, AV_LOG_ERROR, "Couldn't generate central master manifest mapping file.\n");
+        return AVERROR(EIO);
+    }
+
+    fprintf(file_handle, "#EXTM3U\n");
+    fprintf(file_handle, "#EXT-X-VERSION:3\n\n");
+
+    for (int i = 0; i < 3; i++) {
+        AVStream *st = ctx_array[i].video_stream;
+
+        int width  = st->codecpar->width;
+        int height = st->codecpar->height;
+
+        int64_t bitrate = bitrates[i];
+        const char *name = stream_names[i];
+
+        const char *codec_profile_string = "avc1.64002a";
+
+        if (st->codecpar->profile == AV_PROFILE_H264_MAIN) {
+            codec_profile_string = "avc1.4d401f";
+        } else if (st->codecpar->profile == AV_PROFILE_H264_BASELINE) {
+            codec_profile_string = "avc1.42e01f";
+        }
+
+        fprintf(file_handle, "#EXT-X-STREAM-INF:BANDWIDTH=%" PRId64 ",RESOLUTION=%dx%d,CODECS=\"%s\"\n",
+                bitrate, width, height, codec_profile_string);
+        fprintf(file_handle, "%s.m3u8\n\n", name);
+    }
+
+    fclose(file_handle);
+    return 0;
+}
+
 int init_hls_muxers(const char *base_directory, AVCodecContext *encoder_ctxs[])
 {
     int ret;
@@ -39,7 +80,6 @@ int init_hls_muxers(const char *base_directory, AVCodecContext *encoder_ctxs[])
         AVDictionary *options = NULL;
 
         av_dict_set(&options, "hls_time", "2", 0);
-        av_dict_set(&options, "hls_flags", "split_by_time", 0);
         av_dict_set(&options, "hls_segment_filename", segment_path, 0);
         av_dict_set(&options, "hls_playlist_type", "vod", 0);   
     
@@ -61,6 +101,19 @@ int init_hls_muxers(const char *base_directory, AVCodecContext *encoder_ctxs[])
 
         av_log(NULL, AV_LOG_INFO, "HLS Muxer lane intialized successfully for: %s\n", playlist_path);
     }
+
+    int64_t target_bitrates[3];
+    for (int i = 0; i < 3; i++) {
+        target_bitrates[i] = encoder_ctxs[i]->bit_rate;
+    }
+
+    ret = generate_master_manifest(base_directory, global_muxers, target_bitrates, stream_names);
+    if (ret < 0) {
+        av_log(NULL, AV_LOG_ERROR, "Failed to write global master manifest index.\n");
+        goto error_cleanup;
+    }
+
+    av_log(NULL, AV_LOG_INFO, "Global Master index menu file created successfully!\n");
     return 0;
 
 error_cleanup:
@@ -85,6 +138,8 @@ void close_hls_muxers(void)
     }
 }
 
+static int64_t last_dts[3] = { AV_NOPTS_VALUE, AV_NOPTS_VALUE, AV_NOPTS_VALUE };
+
 int write_encoded_packet(int stream_index, AVPacket *packet, AVRational encoder_timebase)
 {
     HlsMuxerContext *mux = &global_muxers[stream_index];
@@ -93,14 +148,31 @@ int write_encoded_packet(int stream_index, AVPacket *packet, AVRational encoder_
         return AVERROR(EINVAL);
     }
 
-    av_packet_rescale_ts(packet, encoder_timebase, mux->video_stream->time_base);
+    if (packet->duration <= 0) {
+        packet->duration = 1;   // 1 frame in encoder_timebase (1/25)
+    }
 
+    av_packet_rescale_ts(packet, encoder_timebase, mux->video_stream->time_base);
     packet->stream_index = mux->video_stream->index;
+
+    if (packet->dts != AV_NOPTS_VALUE && last_dts[stream_index] != AV_NOPTS_VALUE && 
+            packet->dts <= last_dts[stream_index]) {
+        return 0;
+    }
+
+    int64_t current_dts = packet->dts;
 
     int ret = av_interleaved_write_frame(mux->format_context, packet);
     if (ret < 0) {
         av_log(NULL, AV_LOG_ERROR, "Failed to write encoded frames to HLS stream %d\n", stream_index);
         return ret;
     }
+
+    if (current_dts != AV_NOPTS_VALUE) {
+        last_dts[stream_index] = current_dts;
+    }
+
     return 0;
 }
+
+

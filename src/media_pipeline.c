@@ -1,6 +1,7 @@
 #include "media_pipeline.h"
 #include "output_muxer.h"
 
+
 AVBufferRef* init_cuda_hardware_context(void)
 {
     enum AVHWDeviceType type_name;
@@ -132,26 +133,26 @@ cleanup_codec:
     return NULL;
 }
 
+
+
 int packets_and_frame_alloc(AVCodecContext *pCodecContext, AVFormatContext *pFormatContext, int video_stream_index)
 {
     AVFrame *pFrame = av_frame_alloc();
     if (!pFrame) {
-        av_log(pCodecContext, AV_LOG_ERROR,"Failed to allocate memory for raw AVFrame.\n");
+        av_log(pCodecContext, AV_LOG_ERROR, "Failed to allocate memory for raw AVFrame.\n");
         return AVERROR(ENOMEM);
-        
     }
-
-    AVFrame *pFilteredFrame = av_frame_alloc();
+    
+    /*AVFrame *pFilteredFrame = av_frame_alloc();
     if (!pFilteredFrame) {
         av_log(pCodecContext, AV_LOG_ERROR, "Failed to allocate memory for pFilteredFrame.\n");
         av_frame_free(&pFrame);
         return AVERROR(ENOMEM);
-    }
+    }*/
 
     AVPacket *pPacket = av_packet_alloc();
     if (!pPacket) {
         av_log(pCodecContext, AV_LOG_ERROR, "Failed to allocate memory for AVPacket.\n");
-        av_frame_free(&pFilteredFrame);
         av_frame_free(&pFrame);
         return AVERROR(ENOMEM);
     }
@@ -159,15 +160,15 @@ int packets_and_frame_alloc(AVCodecContext *pCodecContext, AVFormatContext *pFor
     int response = 0;
 
     while (av_read_frame(pFormatContext, pPacket) >= 0) {
-        if (pPacket->stream_index == video_stream_index) { 
+        if (pPacket->stream_index == video_stream_index) {
             response = decode_packets(pPacket, pCodecContext, pFrame);
             av_packet_unref(pPacket);
-            
-            if (response < 0){
+
+            if (response < 0) {
                 av_log(NULL, AV_LOG_ERROR, "Halts processing pipeline due to decoding error.\n");
                 break;
-            }   
-        } else { 
+            }
+        } else {
             av_packet_unref(pPacket);
         }
     }
@@ -186,29 +187,58 @@ int packets_and_frame_alloc(AVCodecContext *pCodecContext, AVFormatContext *pFor
 
             int filter_res = process_filter_graph(pFrame);
             if (filter_res < 0) break;
-            
+
             av_frame_unref(pFrame);
         }
     }
 
     int flush_filter = av_buffersrc_add_frame_flags(buffersrc_ctx, NULL, 0);
     if (flush_filter >= 0) {
-        for(int i = 0; i < 3; i++) {
-            while (1) {
-                int sink_res = av_buffersink_get_frame(global_sinks[i], pFrame);
-                if (sink_res == AVERROR(EAGAIN) || sink_res == AVERROR_EOF) break;
-                else if (sink_res < 0) {
-                    av_log(NULL, AV_LOG_ERROR, "Error draining trailing filter frames.\n");
-                    break;
+        AVFrame *drained_frame = av_frame_alloc();
+        AVPacket *flush_pkt = av_packet_alloc();
+        if (drained_frame && flush_pkt) {
+            for (int i = 0; i < 3; i++) {
+                while (1) {
+                    int sink_res = av_buffersink_get_frame(global_sinks[i], drained_frame);
+                    if (sink_res == AVERROR(EAGAIN) || sink_res == AVERROR_EOF) break;
+                    if (sink_res < 0) {
+                        av_log(NULL, AV_LOG_ERROR, "Error draining trailing filter frames.\n");
+                        break;
+                    }
+
+                    AVRational sink_tb = av_buffersink_get_time_base(global_sinks[i]);
+                    drained_frame->pts = av_rescale_q(drained_frame->pts, sink_tb, global_encoders[i]->time_base);
+
+                    if (avcodec_send_frame(global_encoders[i], drained_frame) >= 0) {
+                        while (1) {
+                            int enc_res = avcodec_receive_packet(global_encoders[i], flush_pkt);
+                            if (enc_res == AVERROR(EAGAIN) || enc_res == AVERROR_EOF) break;
+                            if (enc_res < 0) break;
+                            write_encoded_packet(i, flush_pkt, global_encoders[i]->time_base);
+                            av_packet_unref(flush_pkt);
+                        }
+                    }
+                    av_frame_unref(drained_frame);
                 }
-                av_frame_unref(pFrame);
+
+                // Flush encoder i
+                if (avcodec_send_frame(global_encoders[i], NULL) >= 0) {
+                    while (1) {
+                        int enc_res = avcodec_receive_packet(global_encoders[i], flush_pkt);
+                        if (enc_res == AVERROR(EAGAIN) || enc_res == AVERROR_EOF) break;
+                        if (enc_res < 0) break;
+                        write_encoded_packet(i, flush_pkt, global_encoders[i]->time_base);
+                        av_packet_unref(flush_pkt);
+                    }
+                }
             }
         }
+        av_packet_free(&flush_pkt);
+        av_frame_free(&drained_frame);
     }
-    
+
     av_packet_free(&pPacket);
     av_frame_free(&pFrame);
-    av_frame_free(&pFilteredFrame);
 
     return response;
 }
@@ -237,7 +267,7 @@ int decode_packets(AVPacket *pPacket, AVCodecContext *pCodecContext, AVFrame *pF
         }
         av_frame_unref(pFrame);
     }
-return 0;
+    return 0;
 }
 
 int init_cuda_filters(AVCodecContext *pCodecContext, const char *filters_descr)
@@ -253,8 +283,6 @@ int init_cuda_filters(AVCodecContext *pCodecContext, const char *filters_descr)
         AVFilterInOut *inputs_head = NULL;
         AVFilterInOut *inputs_curr = NULL;
 
-        enum AVPixelFormat pix_fmts[] = {AV_PIX_FMT_CUDA, AV_PIX_FMT_NONE};
-        
         filter_graph = avfilter_graph_alloc();
 
         if (!filter_graph || !outputs) {
@@ -274,32 +302,87 @@ int init_cuda_filters(AVCodecContext *pCodecContext, const char *filters_descr)
             }
         }
 
+        AVRational sar = pCodecContext->sample_aspect_ratio;
+        if (sar.num <= 0 || sar.den <= 0) {
+            sar = (AVRational){1, 1};
+        }
+
         snprintf(args, sizeof(args), 
                 "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d",
-                pCodecContext->width, pCodecContext->height, AV_PIX_FMT_NV12,
+                pCodecContext->width, pCodecContext->height, pCodecContext->pix_fmt,
                 time_base.num, time_base.den,
-                pCodecContext->sample_aspect_ratio.num, pCodecContext->sample_aspect_ratio.den);
+                sar.num, sar.den);
 
-        ret = avfilter_graph_create_filter(&buffersrc_ctx, buffersrc, "in",
-                                           args, NULL, filter_graph);
+        buffersrc_ctx = avfilter_graph_alloc_filter(filter_graph, buffersrc, "in");
 
-        if (ret < 0) {
-            av_log(NULL, AV_LOG_ERROR, "Cannot create CUDA buffer source.\n");
+        if (!buffersrc_ctx) {
+            av_log(NULL, AV_LOG_ERROR, "Cannot allocate CUDA buffer source.\n");
+            ret = AVERROR(ENOMEM);
             goto end;
         }
 
-        if (pCodecContext->hw_device_ctx) {
-            buffersrc_ctx->hw_device_ctx = av_buffer_ref(pCodecContext->hw_device_ctx);
-            if (!buffersrc_ctx->hw_device_ctx) {
+        if (!pCodecContext->hw_device_ctx) {
+            av_log(NULL, AV_LOG_ERROR, "The pipelie is missing a valid hw_device_ctx configuration.\n");
+            ret = AVERROR(EINVAL);
+            goto end;
+            
+        }
+
+        buffersrc_ctx->hw_device_ctx = av_buffer_ref(pCodecContext->hw_device_ctx);
+        if (!buffersrc_ctx->hw_device_ctx) {
+            ret = AVERROR(ENOMEM);
+            goto end;
+        }
+        
+        AVBufferRef *frames_ref = pCodecContext->hw_frames_ctx ? av_buffer_ref(pCodecContext->hw_frames_ctx) : NULL;
+
+        if (!frames_ref) {
+            frames_ref = av_hwframe_ctx_alloc(pCodecContext->hw_device_ctx);
+            if (!frames_ref) {
                 ret = AVERROR(ENOMEM);
                 goto end;
             }
-        } else {
-            av_log(NULL, AV_LOG_ERROR, "The pipeline is missing a valid hw_device_ctx configuration.\n");
-            ret = AVERROR(EINVAL);
+
+            AVHWFramesContext *frames_ctx = (AVHWFramesContext *)frames_ref->data;
+            frames_ctx->format            = AV_PIX_FMT_CUDA;
+            frames_ctx->sw_format         = AV_PIX_FMT_NV12;
+            frames_ctx->width             = pCodecContext->width;
+            frames_ctx->height            = pCodecContext->height;
+            frames_ctx->initial_pool_size = 8;
+
+            ret = av_hwframe_ctx_init(frames_ref);
+            if (ret < 0) {
+                av_buffer_unref(&frames_ref);
+                goto end;
+            }
+        }
+
+        AVBufferSrcParameters *par = av_buffersrc_parameters_alloc();
+        if (!par) {
+            av_buffer_unref(&frames_ref);
+            ret = AVERROR(ENOMEM);
             goto end;
         }
-            
+        par->format                = pCodecContext->pix_fmt;
+        par->time_base             = time_base;
+        par->width                 = pCodecContext->width;
+        par->height                = pCodecContext->height;
+        par->sample_aspect_ratio   = sar;
+        par->hw_frames_ctx         = frames_ref;
+
+        ret = av_buffersrc_parameters_set(buffersrc_ctx, par);
+        av_freep(&par);
+        av_buffer_unref(&frames_ref);
+        if (ret < 0) {
+            goto end;
+        }
+
+        ret = avfilter_init_str(buffersrc_ctx, args);
+        if (ret < 0) {
+            av_log(NULL, AV_LOG_ERROR, "Cannot initialize CUDA buffer source.\n");
+            goto end;
+        }
+
         const char *sink_names[3] = {"out_1080", "out_720", "out_480"};
         
         for (int i = 0; i < 3; i++) {
@@ -350,18 +433,18 @@ int init_cuda_filters(AVCodecContext *pCodecContext, const char *filters_descr)
         ret = avfilter_graph_parse_ptr(filter_graph, filters_descr, &inputs_head, &outputs, NULL);
         if(ret < 0) goto end;
          
-        if (pCodecContext->hw_device_ctx) {
-            for (unsigned int i = 0; i < filter_graph->nb_filters; i++) {
-                AVBufferRef *gpu_ref = av_buffer_ref(pCodecContext->hw_device_ctx);
-
-                if(!gpu_ref) {
-                    av_log(NULL, AV_LOG_ERROR, "out of memory allocating GPU for filter %s\n",
-                            filter_graph->filters[i]->name);
-                    ret = AVERROR(ENOMEM);
-                    goto end;
-                }
-                filter_graph->filters[i]->hw_device_ctx = gpu_ref;
+        
+        for (unsigned int i = 0; i < filter_graph->nb_filters; i++) {
+            AVBufferRef *gpu_ref = av_buffer_ref(pCodecContext->hw_device_ctx);
+            if(!gpu_ref) {
+                av_log(NULL, AV_LOG_ERROR, "out of memory allocating GPU for filter %s\n",
+                        filter_graph->filters[i]->name);
+                ret = AVERROR(ENOMEM);
+                goto end;
             }
+            av_buffer_unref(&filter_graph->filters[i]->hw_device_ctx);
+            filter_graph->filters[i]->hw_device_ctx = gpu_ref;
+            
         }
 
         ret = avfilter_graph_config(filter_graph, NULL);
@@ -383,7 +466,6 @@ end:
 
 int process_filter_graph (AVFrame *pFrame)
 {
-
     int ret = av_buffersrc_add_frame_flags(buffersrc_ctx, pFrame, AV_BUFFERSRC_FLAG_KEEP_REF);
     if (ret < 0) {
         av_log(NULL, AV_LOG_ERROR, "Error feeding frame to CUDA filter graph.\n");
@@ -408,12 +490,22 @@ int process_filter_graph (AVFrame *pFrame)
             } else if (ret < 0) {
                 goto error_cleanup;                  
             }
-            
+
+            AVRational sink_tb = av_buffersink_get_time_base(global_sinks[i]);
+            allocated_frame->pts = av_rescale_q(allocated_frame->pts, sink_tb, global_encoders[i]->time_base);
+        
             int enc_ret = avcodec_send_frame(global_encoders[i], allocated_frame);
             if (enc_ret < 0) {
                 av_log(NULL, AV_LOG_ERROR, "Failed to send frame to encoder at index %d\n", i);
                 goto error_cleanup;
             }
+            av_log(NULL, AV_LOG_INFO,
+                  "Output %d: frame pts=%" PRId64
+                  ", encoder time_base=%d/%d\n",
+                  i,
+                  allocated_frame->pts,
+                  global_encoders[i]->time_base.num,
+                  global_encoders[i]->time_base.den);
 
             while (1) {
                 enc_ret = avcodec_receive_packet(global_encoders[i], encoder_packet);

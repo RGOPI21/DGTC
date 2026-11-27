@@ -14,6 +14,7 @@
 #include <libavfilter/buffersrc.h>
 #include <libavfilter/buffersink.h>
 
+#define OUTPUT_COUNT 3
 
 extern AVFilterContext *buffersrc_ctx;
 extern AVFilterGraph *filter_graph;
@@ -21,7 +22,15 @@ extern AVFilterGraph *filter_graph;
 extern AVFilterContext *global_sinks[3];
 extern AVCodecContext *global_encoders[3];
 
+typedef struct {
+    int width;
+    int height;
+    int64_t bitrate;
+} OutputProfile;
+
 AVBufferRef* init_cuda_hardware_context(void);
+
+
 
 enum AVPixelFormat get_cuda_format(AVCodecContext *ctx, const enum AVPixelFormat *pix_fmt);
 

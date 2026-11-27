@@ -17,5 +17,7 @@ void close_hls_muxers(void);
 
 int write_encoded_packet(int stream_index, AVPacket *packet, AVRational encoder_timebase);
 
+int generate_master_manifest(const char *base_directory, const HlsMuxerContext *ctx_array, const int64_t *bitrates, const char **stream_names);
+
 #endif
 
